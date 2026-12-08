@@ -108,6 +108,21 @@ def open_db(db_file: Path):
     click.echo("Done.")
 
 
+@cli.command()
+@click.option("--vibe-dir", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              default=None, help="Vibe logs directory (default ~/.vibe/logs/session/unified).")
+def ingest(vibe_dir: Path | None):
+    """Bulk-import Vibe session logs into the database."""
+    from . import vibe as vibe_importer
+
+    results = vibe_importer.ingest_vibe_dir(ctx_obj_conn(), vibe_dir)
+    imported = [(sid, n) for sid, n in results if n >= 0]
+    skipped = len(results) - len(imported)
+    for sid, n in imported:
+        click.echo(f"{sid}: {n} event(s)")
+    click.echo(f"Imported {len(imported)} session(s), skipped {skipped} already ingested.")
+
+
 def ctx_obj_conn():
     """Helper: pull the connection stashed by the group callback."""
     import click as _c
