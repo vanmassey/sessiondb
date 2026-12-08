@@ -179,6 +179,29 @@ def ingest(vibe_dir: Path | None):
     click.echo(f"Imported {len(imported)} session(s), skipped {skipped} already ingested.")
 
 
+@cli.command()
+@click.option("--interval", "-i", default=15.0, show_default=True, help="Seconds between re-ingests.")
+@click.option("--once", is_flag=True, help="Ingest once and exit (no watch loop).")
+def watch(interval: float, once: bool):
+    """Keep the database current: re-ingest Vibe logs forever (Ctrl+C to stop)."""
+    import time as _time
+
+    from . import vibe as vibe_importer
+
+    while True:
+        results = vibe_importer.ingest_vibe_dir(ctx_obj_conn())
+        fresh = [(sid, n) for sid, n in results if n > 0]
+        stamp = sdb.utcnow()
+        if fresh:
+            for sid, n in fresh:
+                click.echo(f"{stamp} {sid}: +{n} event(s)")
+        else:
+            click.echo(f"{stamp} up to date")
+        if once:
+            break
+        _time.sleep(interval)
+
+
 def ctx_obj_conn():
     """Helper: pull the connection stashed by the group callback."""
     import click as _c

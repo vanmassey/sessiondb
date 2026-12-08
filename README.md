@@ -15,7 +15,9 @@ sessiondb search "migration"         # full-text search
 sessiondb sessions                   # list sessions with event counts
 sessiondb stats                      # events by kind/agent, top tool calls
 sessiondb sql "SELECT agent, count(*) FROM sessions GROUP BY agent"
-sessiondb ingest                     # bulk-import Vibe logs (~/.vibe)
+sessiondb ingest                     # bulk-import Vibe logs (~/.vibe), incrementally
+sessiondb watch                      # keep the database current (Ctrl+C to stop)
+sessiondb watch --once               # single re-ingest pass
 ```
 
 ## Install
@@ -43,7 +45,8 @@ pip install -e '.[test]'
 
 ## Roadmap
 
-- [ ] `sessiondb ingest <agent-log-file>` bulk importers
+- [x] `sessiondb ingest` bulk importer for Vibe session logs
+- [x] Incremental ingest (journal-position cursor) + `watch` loop
 - [ ] `sqlite-vec` embeddings for semantic search (`[embed]` extra)
 - [ ] Plugin hooks for Claude Code, Cursor, and Vibe session logs
 - [ ] Datasette integration for exploratory browsing

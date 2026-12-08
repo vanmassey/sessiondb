@@ -29,13 +29,35 @@ CREATE TABLE IF NOT EXISTS sources (
     kind TEXT NOT NULL,
     source_key TEXT NOT NULL UNIQUE,
     ingested_at TEXT NOT NULL,
-    event_count INTEGER NOT NULL
+    event_count INTEGER NOT NULL,
+    cursor INTEGER NOT NULL DEFAULT 0
 );
 """
 
 
 def _conn_with_sources(conn: sqlite3.Connection) -> sqlite3.Connection:
     conn.executescript(SOURCES_SCHEMA)
+    # Upgrade databases created before the cursor column existed. Pre-cursor
+    # ingest recorded no journal position, so those imports cannot be
+    # advanced incrementally — wipe them (sources and their imported
+    # sessions/events) and let the next ingest rebuild them exactly once.
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sources)")}
+    if "cursor" not in cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0")
+        imported_keys = conn.execute(
+            "SELECT source_key FROM sources WHERE kind = 'vibe'").fetchall()
+        if imported_keys:
+            keys = [r["source_key"] for r in imported_keys]
+            marks = ",".join("?" * len(keys))
+            conn.execute(
+                f"DELETE FROM diffs WHERE event_id IN (SELECT e.id FROM events e "
+                f"JOIN sessions s ON s.id = e.session_id WHERE s.session_key IN ({marks}))", keys)
+            conn.execute(
+                f"DELETE FROM events WHERE session_id IN (SELECT id FROM sessions "
+                f"WHERE session_key IN ({marks}))", keys)
+            conn.execute(f"DELETE FROM sessions WHERE session_key IN ({marks})", keys)
+            conn.execute("DELETE FROM sources")
+        conn.commit()
     return conn
 
 
@@ -48,8 +70,12 @@ def _text_from_content(content) -> str:
     return "\n".join(parts)
 
 
-def parse_journal(journal_dir: Path) -> list[dict]:
-    """Parse a session's journal/*.jsonl into a list of event dicts, in sequence order."""
+def parse_journal(journal_dir: Path, after_sequence: int = 0) -> tuple[list[dict], int]:
+    """Parse a session's journal/*.jsonl into (events, max_sequence).
+
+    Only records with sequence > after_sequence are considered; pass the
+    stored cursor to ingest incrementally.
+    """
     records = []
     for path in sorted(journal_dir.glob("*.jsonl")):
         with path.open(encoding="utf-8") as f:
@@ -62,6 +88,8 @@ def parse_journal(journal_dir: Path) -> list[dict]:
                 except json.JSONDecodeError:
                     continue
     records.sort(key=lambda r: r.get("sequence", 0))
+    max_sequence = max((r.get("sequence", 0) for r in records), default=after_sequence)
+    records = [r for r in records if r.get("sequence", 0) > after_sequence]
 
     events: list[dict] = []
     results_by_action: dict[str, dict] = {}
@@ -104,11 +132,16 @@ def parse_journal(journal_dir: Path) -> list[dict]:
                     default=str)
         events.append(intent)
 
-    return events
+    return events, max_sequence
 
 
 def ingest_vibe_session(conn: sqlite3.Connection, session_dir: Path) -> int:
-    """Ingest one Vibe session directory. Returns the number of events recorded."""
+    """Ingest one Vibe session directory, incrementally.
+
+    First call creates the session and records all events; later calls only
+    append journal records newer than the stored cursor. Returns the number
+    of newly recorded events (-1 if nothing new).
+    """
     _conn_with_sources(conn)
     meta_path = session_dir / "meta.json"
     if not meta_path.exists():
@@ -116,25 +149,42 @@ def ingest_vibe_session(conn: sqlite3.Connection, session_dir: Path) -> int:
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     source_key = meta.get("session_id") or session_dir.name
 
-    existing = conn.execute("SELECT id FROM sources WHERE source_key = ?", (source_key,)).fetchone()
-    if existing:
-        return -1  # already ingested
+    existing = conn.execute(
+        "SELECT id, event_count, cursor FROM sources WHERE source_key = ?", (source_key,)
+    ).fetchone()
 
-    session_id = sdb.start_session(
-        conn, "vibe", session_key=source_key,
-        meta=json.dumps({"title": meta.get("title"),
-                         "working_directory": meta.get("environment", {}).get("working_directory"),
-                         "started_at": meta.get("start_time"),
-                         "ended_at": meta.get("end_time")}, default=str))
+    if existing is None:
+        session_id = sdb.start_session(
+            conn, "vibe", session_key=source_key,
+            meta=json.dumps({"title": meta.get("title"),
+                             "working_directory": meta.get("environment", {}).get("working_directory"),
+                             "started_at": meta.get("start_time"),
+                             "ended_at": meta.get("end_time")}, default=str))
+        cursor, prior_count = 0, 0
+    else:
+        row = conn.execute("SELECT id FROM sessions WHERE session_key = ?", (source_key,)).fetchone()
+        if row is None:
+            raise ValueError(f"Source {source_key} exists but its session row is missing")
+        session_id = row["id"]
+        cursor, prior_count = existing["cursor"], existing["event_count"]
 
-    count = 0
-    for event in parse_journal(session_dir / "journal"):
+    events, max_sequence = parse_journal(session_dir / "journal", after_sequence=cursor)
+    for event in events:
         sdb.add_event(conn, session_id, event["kind"], event.get("summary"), event.get("content"))
-        count += 1
+    count = len(events)
 
-    conn.execute(
-        "INSERT INTO sources (kind, source_key, ingested_at, event_count) VALUES (?, ?, ?, ?)",
-        ("vibe", source_key, sdb.utcnow(), count))
+    if count == 0:
+        return -1
+
+    if existing is None:
+        conn.execute(
+            "INSERT INTO sources (kind, source_key, ingested_at, event_count, cursor) "
+            "VALUES (?, ?, ?, ?, ?)",
+            ("vibe", source_key, sdb.utcnow(), count, max_sequence))
+    else:
+        conn.execute(
+            "UPDATE sources SET ingested_at = ?, event_count = ?, cursor = ? WHERE id = ?",
+            (sdb.utcnow(), prior_count + count, max_sequence, existing["id"]))
     conn.commit()
     return count
 

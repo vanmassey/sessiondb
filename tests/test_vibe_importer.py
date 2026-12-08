@@ -31,11 +31,12 @@ def make_vibe_session(tmp_path, session_id="sess-1", title="Test session"):
 
 def test_parse_journal(tmp_path):
     d = make_vibe_session(tmp_path)
-    events = vibe.parse_journal(d / "journal")
+    events, max_seq = vibe.parse_journal(d / "journal")
     kinds = [e["kind"] for e in events]
     assert kinds == ["prompt", "tool_call"]
     assert events[0]["summary"] == "Commit and release."
     assert "git commit" in events[1]["summary"]
+    assert max_seq == 4
     result_payload = json.loads(events[1]["content"])
     assert result_payload["result"]["result"]["result"]["ok"] is True
 
@@ -45,11 +46,29 @@ def test_ingest_is_idempotent(tmp_path):
     conn = vibe.sdb.connect(":memory:")
     count = vibe.ingest_vibe_session(conn, d)
     assert count == 2
-    assert vibe.ingest_vibe_session(conn, d) == -1  # skipped on re-ingest
+    assert vibe.ingest_vibe_session(conn, d) == -1  # nothing new
     n = conn.execute("SELECT count(*) FROM events").fetchone()[0]
     assert n == 2
     n_sessions = conn.execute("SELECT count(*) FROM sessions").fetchone()[0]
     assert n_sessions == 1
+
+
+def test_incremental_ingest(tmp_path):
+    d = make_vibe_session(tmp_path)
+    conn = vibe.sdb.connect(":memory:")
+    assert vibe.ingest_vibe_session(conn, d) == 2
+
+    # New journal activity lands in the same session on re-ingest.
+    journal = d / "journal" / "0000000000000002.jsonl"
+    journal.write_text(json.dumps({
+        "sequence": 5, "type": "core_input", "payload": {"input": {"command": {
+            "type": "user_message", "content": [{"type": "text", "text": "follow-up"}]}}}}),
+        encoding="utf-8")
+    assert vibe.ingest_vibe_session(conn, d) == 1
+    rows = conn.execute("SELECT summary FROM events WHERE kind='prompt'").fetchall()
+    assert [r["summary"] for r in rows] == ["Commit and release.", "follow-up"]
+    assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 1
+    assert conn.execute("SELECT cursor FROM sources").fetchone()["cursor"] == 5
 
 
 def test_ingest_vibe_dir(tmp_path):
@@ -61,3 +80,32 @@ def test_ingest_vibe_dir(tmp_path):
     assert sorted(r[0] for r in results) == ["sess-1", "sess-2"]
     rows = conn.execute("SELECT summary FROM events WHERE kind='prompt'").fetchall()
     assert len(rows) == 2
+
+
+def test_migration_from_pre_cursor_db(tmp_path):
+    """A DB created before cursor tracking must not duplicate events on upgrade."""
+    d = make_vibe_session(tmp_path)
+    conn = vibe.sdb.connect(":memory:")
+    # Simulate the old schema + an old-style ingest result.
+    conn.executescript("""
+        CREATE TABLE sources (
+            id INTEGER PRIMARY KEY, kind TEXT NOT NULL,
+            source_key TEXT NOT NULL UNIQUE, ingested_at TEXT NOT NULL,
+            event_count INTEGER NOT NULL);
+    """)
+    conn.execute("INSERT INTO sources VALUES (1, 'vibe', 'sess-1', 't', 2)")
+    conn.execute(
+        "INSERT INTO sessions (agent, session_key, started_at, meta) "
+        "VALUES ('vibe', 'sess-1', 't', '{}')")
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 0
+
+    # Opening with the new importer upgrades the schema and wipes the stale import...
+    vibe._conn_with_sources(conn)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(sources)")}
+    assert "cursor" in cols
+    assert conn.execute("SELECT count(*) FROM sources").fetchone()[0] == 0
+    # ...so a fresh ingest records each event exactly once.
+    assert vibe.ingest_vibe_session(conn, d) == 2
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 2
+    assert vibe.ingest_vibe_session(conn, d) == -1
+    assert conn.execute("SELECT count(*) FROM events").fetchone()[0] == 2
