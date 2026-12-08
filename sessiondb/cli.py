@@ -74,6 +74,29 @@ def search(query: str, limit: int):
 
 
 @cli.command()
+def stats():
+    """Summary counts: sessions, events by kind and agent, tool usage."""
+    conn = ctx_obj_conn()
+    click.echo(f"sessions: {conn.execute('SELECT count(*) FROM sessions').fetchone()[0]}")
+    click.echo(f"events:   {conn.execute('SELECT count(*) FROM events').fetchone()[0]}")
+    click.echo("-- events by kind")
+    for row in conn.execute("SELECT kind, count(*) AS n FROM events GROUP BY kind ORDER BY n DESC"):
+        click.echo(f"  {row['kind']}: {row['n']}")
+    click.echo("-- events by agent")
+    for row in conn.execute(
+        "SELECT s.agent, count(e.id) AS n FROM events e JOIN sessions s ON s.id = e.session_id "
+        "GROUP BY s.agent ORDER BY n DESC"
+    ):
+        click.echo(f"  {row['agent']}: {row['n']}")
+    click.echo("-- top tool calls")
+    for row in conn.execute(
+        "SELECT summary, count(*) AS n FROM events WHERE kind = 'tool_call' "
+        "GROUP BY summary ORDER BY n DESC LIMIT 5"
+    ):
+        click.echo(f"  {row['n']}x {row['summary'][:80]}")
+
+
+@cli.command()
 @click.argument("sql")
 def sql(sql: str):
     """Run arbitrary SQL against the database. The escape hatch; use it."""
@@ -90,7 +113,40 @@ def sql(sql: str):
         click.echo(json.dumps(dict(row), default=str))
 
 
-@cli.command("schema")
+@cli.command()
+@click.option("--agent", "-a", default=None, help="Filter by agent name.")
+@click.option("--open-only", is_flag=True, help="Only sessions without an end time.")
+def sessions(agent: str | None, open_only: bool):
+    """List recorded sessions with event counts and titles."""
+    conn = ctx_obj_conn()
+    query = (
+        "SELECT s.id, s.agent, s.session_key, s.started_at, s.ended_at, s.meta, "
+        "count(e.id) AS n_events "
+        "FROM sessions s LEFT JOIN events e ON e.session_id = s.id "
+        "WHERE 1=1"
+    )
+    params: list = []
+    if agent:
+        query += " AND s.agent = ?"
+        params.append(agent)
+    if open_only:
+        query += " AND s.ended_at IS NULL"
+    rows = conn.execute(query + " GROUP BY s.id ORDER BY s.started_at", params).fetchall()
+    if not rows:
+        click.echo("No sessions recorded.")
+        return
+    for r in rows:
+        title = ""
+        if r["meta"]:
+            try:
+                title = json.loads(r["meta"]).get("title") or ""
+            except json.JSONDecodeError:
+                pass
+        state = "" if r["ended_at"] else " [open]"
+        click.echo(f"{r['id']}\t{r['agent']}\t{r['started_at']}\t{r['n_events']} events{state}\t{title}")
+
+
+@cli.command()
 def schema():
     """Print the database schema."""
     conn = ctx_obj_conn()

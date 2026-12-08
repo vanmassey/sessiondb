@@ -50,3 +50,28 @@ def test_fts_roundtrip_direct():
     hits = sdb.search(conn, "schema")
     assert len(hits) == 1
     assert hits[0]["kind"] == "tool_call"
+
+
+def test_sessions_listing(runner):
+    r, args = runner
+    res = r.invoke(cli, args + ["start", "vibe"])
+    sid = int(res.output.strip())
+    r.invoke(cli, args + ["event", str(sid), "note", "-s", "a note"])
+    res = r.invoke(cli, args + ["sessions"])
+    assert res.exit_code == 0, res.output
+    assert "vibe" in res.output and "1 events" in res.output and "[open]" in res.output
+
+    r.invoke(cli, args + ["end", str(sid)])
+    res = r.invoke(cli, args + ["sessions", "--open-only"])
+    assert "vibe" not in res.output
+
+
+def test_stats(runner):
+    r, args = runner
+    res = r.invoke(cli, args + ["start", "vibe"])
+    sid = res.output.strip()
+    r.invoke(cli, args + ["event", str(sid), "tool_call", "-s", "bash: git status"])
+    res = r.invoke(cli, args + ["stats"])
+    assert res.exit_code == 0, res.output
+    assert "tool_call: 1" in res.output and "vibe: 1" in res.output
+    assert "bash: git status" in res.output

@@ -1,5 +1,7 @@
 # sessiondb
 
+[![CI](https://github.com/vanmassey/sessiondb/actions/workflows/ci.yml/badge.svg)](https://github.com/vanmassey/sessiondb/actions/workflows/ci.yml)
+
 A local, queryable index of everything your LLM agents have ever done.
 
 Agents write code, run tools, make decisions, and hit errors — and all of
@@ -10,7 +12,10 @@ any question can be answered later with SQL.
 sessiondb start vibe                 # → 1
 sessiondb event 1 prompt -s "why did we drop the migration"
 sessiondb search "migration"         # full-text search
+sessiondb sessions                   # list sessions with event counts
+sessiondb stats                      # events by kind/agent, top tool calls
 sessiondb sql "SELECT agent, count(*) FROM sessions GROUP BY agent"
+sessiondb ingest                     # bulk-import Vibe logs (~/.vibe)
 ```
 
 ## Install
