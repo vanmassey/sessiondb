@@ -1,0 +1,40 @@
+[project]
+name = "sessiondb"
+version = "0.1.0"
+description = "A local, queryable index of everything your LLM agents have ever done"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "SessionDB contributors" }]
+dependencies = [
+    "click>=8.1",
+]
+keywords = ["llm", "agents", "sqlite", "cli", "observability"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Database",
+]
+
+[project.urls]
+Homepage = "https://github.com/EXAMPLE/sessiondb"
+
+[project.scripts]
+sessiondb = "sessiondb.cli:cli"
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+embed = ["sqlite-vec>=0.1.0"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["sessiondb*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
