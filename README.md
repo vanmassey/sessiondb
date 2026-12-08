@@ -12,6 +12,8 @@ any question can be answered later with SQL.
 sessiondb start vibe                 # → 1
 sessiondb event 1 prompt -s "why did we drop the migration"
 sessiondb search "migration"         # full-text search
+sessiondb search "CI failures" -S    # semantic search over embeddings
+sessiondb embed                      # compute embeddings for new events
 sessiondb sessions                   # list sessions with event counts
 sessiondb stats                      # events by kind/agent, top tool calls
 sessiondb sql "SELECT agent, count(*) FROM sessions GROUP BY agent"
@@ -47,7 +49,9 @@ pip install -e '.[test]'
 
 - [x] `sessiondb ingest` bulk importer for Vibe session logs
 - [x] Incremental ingest (journal-position cursor) + `watch` loop
-- [ ] `sqlite-vec` embeddings for semantic search (`[embed]` extra)
+- [x] Semantic search (`-S`): offline hashing backend by default,
+      OpenAI `text-embedding-3-small` with `--backend openai` + `OPENAI_API_KEY`
+- [ ] `sqlite-vec` vector index (current ranking is brute-force cosine)
 - [ ] Plugin hooks for Claude Code, Cursor, and Vibe session logs
 - [ ] Datasette integration for exploratory browsing
 

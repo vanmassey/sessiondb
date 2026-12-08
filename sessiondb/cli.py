@@ -60,10 +60,36 @@ def event(session_id: int, kind: str, summary: str | None, content: str | None, 
 
 
 @cli.command()
+@click.option("--backend", "-b", default="auto", show_default=True,
+              type=click.Choice(["auto", "hash", "openai"]),
+              help="Embedding backend (auto = OpenAI if key set, else offline hash).")
+def embed(backend: str):
+    """Compute embeddings for events that don't have them yet."""
+    from . import embed as embed_mod
+
+    count = embed_mod.embed_pending(ctx_obj_conn(), backend)
+    click.echo(f"Embedded {count} event(s).")
+
+
+@cli.command("search")
 @click.argument("query")
 @click.option("--limit", "-n", default=20, show_default=True, help="Max results.")
-def search(query: str, limit: int):
-    """Full-text search across all recorded events."""
+@click.option("--semantic", "-S", is_flag=True, help="Semantic (embedding) search instead of FTS.")
+@click.option("--backend", "-b", default="auto", show_default=True,
+              type=click.Choice(["auto", "hash", "openai"]), help="Embedding backend.")
+def search(query: str, limit: int, semantic: bool, backend: str):
+    """Full-text search across all recorded events. Use -S for semantic search."""
+    if semantic:
+        from . import embed as embed_mod
+
+        rows = embed_mod.search_semantic(ctx_obj_conn(), query, limit, backend)
+        if not rows:
+            click.echo("No results (run 'sessiondb embed' first).")
+            return
+        for r in rows:
+            click.echo(f"[{r['id']}] {r['score']:.4f} {r['agent']}#{r['session_id']} "
+                       f"{r['kind']}: {r['summary'] or ''}")
+        return
     rows = sdb.search(ctx_obj_conn(), query, limit)
     if not rows:
         click.echo("No results.")
